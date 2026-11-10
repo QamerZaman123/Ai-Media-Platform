@@ -1,0 +1,7 @@
+node_modules/
+dist/
+generated_image.jpg
+
+.env
+.env.*
+!.env.example
