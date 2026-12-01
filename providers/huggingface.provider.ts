@@ -2,8 +2,8 @@ import { InferenceClient } from "@huggingface/inference";
 import {
   AIProviderError,
   type AIProvider,
-  type ImageGenerationRequest,
   type ImageGenerationResult,
+  type ProviderExecutionRequest,
 } from "./ai-provider.js";
 
 export const HUGGINGFACE_IMAGE_MODEL =
@@ -25,20 +25,13 @@ export class HuggingFaceProvider implements AIProvider {
   ) {}
 
   async generateImage(
-    request: ImageGenerationRequest,
+    request: ProviderExecutionRequest,
   ): Promise<ImageGenerationResult> {
-    if (request.model && request.model !== "stable-diffusion-3-medium") {
+    if (!request.providerModelId.trim()) {
       throw new AIProviderError(
         this.name,
-        "UNSUPPORTED_MODEL",
-        `Hugging Face provider does not support model "${request.model}"`,
-      );
-    }
-    if (request.parameters && Object.keys(request.parameters).length > 0) {
-      throw new AIProviderError(
-        this.name,
-        "UNSUPPORTED_PARAMETER",
-        "Hugging Face provider does not support generation parameters yet",
+        "CONFIGURATION_ERROR",
+        "Hugging Face provider model is not configured",
       );
     }
 
@@ -54,11 +47,19 @@ export class HuggingFaceProvider implements AIProvider {
       const client =
         this.client ??
         (new InferenceClient(this.token) as unknown as HuggingFaceClient);
+      const inputs = request.input.inputs;
+      if (typeof inputs !== "string") {
+        throw new AIProviderError(
+          this.name,
+          "INVALID_PROVIDER_INPUT",
+          "Hugging Face provider input must include a string inputs field",
+        );
+      }
       const imageDataUrl = await client.textToImage(
         {
           provider: "hf-inference",
-          model: HUGGINGFACE_IMAGE_MODEL,
-          inputs: request.prompt,
+          model: request.providerModelId,
+          inputs,
         },
         { outputType: "dataUrl" },
       );
@@ -74,7 +75,7 @@ export class HuggingFaceProvider implements AIProvider {
         );
       }
 
-      return { image: imageDataUrl, model: "stable-diffusion-3-medium" };
+      return { image: imageDataUrl, model: request.providerModelId };
     } catch (error) {
       if (error instanceof AIProviderError) {
         throw error;

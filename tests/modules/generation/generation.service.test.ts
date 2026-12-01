@@ -1,6 +1,13 @@
 import GenerationModel from "../../../modules/generation/generation.model";
-import { GenerationService, GenerationProviderError } from "../../../modules/generation/generation.service";
+import {
+  GenerationProviderError,
+  GenerationService,
+  GenerationValidationError,
+} from "../../../modules/generation/generation.service";
+import type { ModelWithProvider } from "../../../modules/model-registry/model-registry.service";
 import { AIProviderError, type AIProvider } from "../../../providers/ai-provider";
+import { FalAIProvider } from "../../../providers/fal-ai.provider";
+import { CloudflareProvider } from "../../../providers/cloudflare.provider";
 
 function makeGeneration() {
   return {
@@ -15,49 +22,307 @@ function makeGeneration() {
   };
 }
 
-describe("GenerationService", () => {
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
+function makeRegistryResult(overrides: Partial<ModelWithProvider> = {}): ModelWithProvider {
+  return {
+    model: {
+      _id: { toString: () => "model-id" },
+      name: "FLUX.1 Schnell",
+      slug: "flux-1-schnell",
+      modality: "image",
+      capabilities: ["text-to-image"],
+      parameters: [
+        {
+          name: "width",
+          type: "integer",
+          required: false,
+          constraints: { min: 1, max: 4096 },
+        },
+        {
+          name: "height",
+          type: "integer",
+          required: false,
+          constraints: { min: 1, max: 4096 },
+        },
+      ],
+      isActive: true,
+      createdAt: new Date("2026-01-01"),
+      updatedAt: new Date("2026-01-01"),
+    } as ModelWithProvider["model"],
+    providerModel: {
+      _id: { toString: () => "provider-model-id" },
+      model: { toString: () => "model-id" },
+      provider: "fal",
+      providerModelId: "fal-ai/flux/schnell",
+      parameterMapping: [
+        { publicParameter: "prompt", providerField: "prompt" },
+        { publicParameter: "width", providerField: "image_size.width" },
+        { publicParameter: "height", providerField: "image_size.height" },
+      ],
+      transformations: [],
+      isActive: true,
+      createdAt: new Date("2026-01-01"),
+      updatedAt: new Date("2026-01-01"),
+    } as ModelWithProvider["providerModel"],
+    ...overrides,
+  };
+}
 
-  it("stores the generated image and marks the record succeeded", async () => {
+function makeRegistry(result = makeRegistryResult()) {
+  return {
+    getModelWithProvider: jest.fn().mockResolvedValue(result),
+    getOnlyModelWithProvider: jest.fn().mockResolvedValue(result),
+    getModelWithConfiguredProviders: jest.fn().mockResolvedValue([result]),
+  };
+}
+
+describe("GenerationService", () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it("resolves registry config, maps normalized input, and persists the successful result", async () => {
     const generation = makeGeneration();
     const createSpy = jest
       .spyOn(GenerationModel, "create")
       .mockResolvedValueOnce(generation as never);
+    const registry = makeRegistry();
     const provider: AIProvider = {
       name: "fal",
       generateImage: jest.fn().mockResolvedValue({
         image: "https://fal.media/generated.png",
-        model: "flux-1-schnell",
+        model: "fal-ai/flux/schnell",
       }),
     };
-    const service = new GenerationService(provider);
+    const service = new GenerationService(provider, registry as never);
 
     await expect(
-      service.createGenerationRequest({ prompt: "  a lake at sunset  " }),
+      service.createGenerationRequest({
+        prompt: "  a lake at sunset  ",
+        model: "flux-1-schnell",
+        parameters: { width: 1024, height: 768 },
+      }),
     ).resolves.toBe(generation);
 
+    expect(registry.getModelWithProvider).toHaveBeenCalledWith(
+      "flux-1-schnell",
+      "fal",
+    );
     expect(createSpy).toHaveBeenCalledWith({
       prompt: "a lake at sunset",
+      modelId: "flux-1-schnell",
       status: "processing",
       provider: "fal",
     });
     expect(provider.generateImage).toHaveBeenCalledWith({
-      prompt: "a lake at sunset",
+      providerModelId: "fal-ai/flux/schnell",
+      input: {
+        prompt: "a lake at sunset",
+        image_size: { width: 1024, height: 768 },
+      },
     });
     expect(generation.status).toBe("succeeded");
     expect(generation.image).toBe("https://fal.media/generated.png");
-    expect(generation.modelId).toBe("flux-1-schnell");
     expect(generation.save).toHaveBeenCalledTimes(1);
   });
 
-  it("persists provider diagnostics and retains the original provider error", async () => {
+  it("uses the only active model for the configured provider when model is omitted", async () => {
     const generation = makeGeneration();
-    jest
-      .spyOn(GenerationModel, "create")
-      .mockResolvedValueOnce(generation as never);
-    const sdkError = new Error("provider returned 401 Unauthorized");
+    const createSpy = jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(generation as never);
+    const registry = makeRegistry();
+    const provider: AIProvider = {
+      name: "fal",
+      generateImage: jest.fn().mockResolvedValue({ image: "url", model: "provider-id" }),
+    };
+    const service = new GenerationService(provider, registry as never);
+
+    await service.createGenerationRequest({ prompt: "a lake at sunset" });
+
+    expect(registry.getOnlyModelWithProvider).toHaveBeenCalledWith("fal");
+    expect(registry.getModelWithProvider).not.toHaveBeenCalled();
+  });
+
+  it("selects the only configured ProviderModel for a logical model", async () => {
+    const generation = makeGeneration();
+    jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(generation as never);
+    const registry = makeRegistry();
+    const fal: AIProvider = {
+      name: "fal",
+      generateImage: jest.fn().mockResolvedValue({ image: "fal-image", model: "fal-model" }),
+    };
+    const cloudflare: AIProvider = { name: "cloudflare", generateImage: jest.fn() };
+    const service = new GenerationService([fal, cloudflare], registry as never);
+
+    await service.createGenerationRequest({ prompt: "a lake", model: "flux-1-schnell" });
+
+    expect(registry.getModelWithConfiguredProviders).toHaveBeenCalledWith(
+      "flux-1-schnell",
+      ["fal", "cloudflare"],
+    );
+    expect(fal.generateImage).toHaveBeenCalled();
+    expect(cloudflare.generateImage).not.toHaveBeenCalled();
+  });
+
+  it("uses configured provider order when a model has multiple implementations", async () => {
+    const first = makeRegistryResult();
+    const second = makeRegistryResult({
+      providerModel: {
+        ...first.providerModel,
+        provider: "cloudflare",
+      },
+    });
+    const registry = makeRegistry();
+    // Deliberately return candidates in the reverse order to the configured providers.
+    registry.getModelWithConfiguredProviders.mockResolvedValue([second, first]);
+    const fal: AIProvider = {
+      name: "fal",
+      generateImage: jest.fn().mockResolvedValue({ image: "fal-image", model: "fal-model" }),
+    };
+    const cloudflare: AIProvider = { name: "cloudflare", generateImage: jest.fn() };
+    jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(makeGeneration() as never);
+    const service = new GenerationService([fal, cloudflare], registry as never);
+
+    await service.createGenerationRequest({
+      prompt: "a lake",
+      model: "flux-1-schnell",
+    });
+
+    expect(fal.generateImage).toHaveBeenCalledWith({
+      providerModelId: "fal-ai/flux/schnell",
+      input: { prompt: "a lake" },
+    });
+    expect(cloudflare.generateImage).not.toHaveBeenCalled();
+  });
+
+  it("selects Cloudflare over fal when Cloudflare appears first in configured order", async () => {
+    const generation = makeGeneration();
+    jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(generation as never);
+    const falResult = makeRegistryResult();
+    const cloudflareResult = makeRegistryResult({
+      providerModel: {
+        ...falResult.providerModel,
+        provider: "cloudflare",
+        providerModelId: "@cf/black-forest-labs/flux-1-schnell",
+      },
+    });
+    const registry = makeRegistry();
+    registry.getModelWithConfiguredProviders.mockResolvedValue([falResult, cloudflareResult]);
+    const fal: AIProvider = { name: "fal", generateImage: jest.fn() };
+    const cloudflare: AIProvider = {
+      name: "cloudflare",
+      generateImage: jest.fn().mockResolvedValue({ image: "cloudflare-image", model: "cloudflare-model" }),
+    };
+    const service = new GenerationService([cloudflare, fal], registry as never);
+
+    await service.createGenerationRequest({ prompt: "a lake", model: "flux-1-schnell" });
+
+    expect(cloudflare.generateImage).toHaveBeenCalledWith({
+      providerModelId: "@cf/black-forest-labs/flux-1-schnell",
+      input: { prompt: "a lake" },
+    });
+    expect(fal.generateImage).not.toHaveBeenCalled();
+  });
+
+  it("dispatches to the explicitly requested configured provider", async () => {
+    const generation = makeGeneration();
+    const createSpy = jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(generation as never);
+    const registry = makeRegistry(makeRegistryResult({
+      providerModel: {
+        ...makeRegistryResult().providerModel,
+        provider: "cloudflare",
+        providerModelId: "@cf/black-forest-labs/flux-1-schnell",
+      },
+    }));
+    const fal: AIProvider = { name: "fal", generateImage: jest.fn() };
+    const cloudflare: AIProvider = {
+      name: "cloudflare",
+      generateImage: jest.fn().mockResolvedValue({ image: "cloudflare-image", model: "cloudflare-model" }),
+    };
+    const service = new GenerationService([fal, cloudflare], registry as never);
+
+    await service.createGenerationRequest({
+      prompt: "a lake",
+      model: "flux-1-schnell",
+      provider: "cloudflare",
+    });
+
+    expect(registry.getModelWithProvider).toHaveBeenCalledWith("flux-1-schnell", "cloudflare");
+    expect(cloudflare.generateImage).toHaveBeenCalledWith({
+      providerModelId: "@cf/black-forest-labs/flux-1-schnell",
+      input: { prompt: "a lake" },
+    });
+    expect(fal.generateImage).not.toHaveBeenCalled();
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ provider: "cloudflare" }));
+  });
+
+  it("does not pass provider credentials into model registry resolution", async () => {
+    jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(makeGeneration() as never);
+    const registry = makeRegistry();
+    const fal: AIProvider = new FalAIProvider("private-fal-token", {
+      config: jest.fn(),
+      subscribe: jest.fn().mockResolvedValue({ data: { images: [{ url: "https://example.test/image.png" }] } }),
+    });
+    const cloudflare: AIProvider = new CloudflareProvider(
+      "private-account-id",
+      "private-cloudflare-token",
+      jest.fn(),
+    );
+    const service = new GenerationService([fal, cloudflare], registry as never);
+
+    await service.createGenerationRequest({ prompt: "a lake", model: "flux-1-schnell" });
+
+    expect(registry.getModelWithConfiguredProviders.mock.calls[0]).toEqual([
+      "flux-1-schnell",
+      ["fal", "cloudflare"],
+    ]);
+    expect(JSON.stringify(registry.getModelWithConfiguredProviders.mock.calls)).not.toContain("secret");
+    expect(JSON.stringify(registry.getModelWithConfiguredProviders.mock.calls)).not.toContain("private-");
+  });
+
+  it("rejects an explicitly requested provider that is not configured", async () => {
+    const fal: AIProvider = { name: "fal", generateImage: jest.fn() };
+    const service = new GenerationService(fal, makeRegistry() as never);
+
+    await expect(service.createGenerationRequest({
+      prompt: "a lake",
+      model: "flux-1-schnell",
+      provider: "cloudflare",
+    })).rejects.toMatchObject({ code: "PROVIDER_NOT_CONFIGURED" });
+  });
+
+  it("requires a model/provider choice when both are omitted with multiple providers", async () => {
+    const registry = makeRegistry();
+    const fal: AIProvider = { name: "fal", generateImage: jest.fn() };
+    const cloudflare: AIProvider = { name: "cloudflare", generateImage: jest.fn() };
+    const service = new GenerationService([fal, cloudflare], registry as never);
+
+    await expect(service.createGenerationRequest({ prompt: "a lake" })).rejects.toMatchObject({
+      code: "MODEL_SELECTION_REQUIRED",
+    });
+    expect(registry.getModelWithProvider).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid normalized parameters before creating a generation", async () => {
+    const registry = makeRegistry();
+    const provider: AIProvider = {
+      name: "fal",
+      generateImage: jest.fn(),
+    };
+    const createSpy = jest.spyOn(GenerationModel, "create");
+    const service = new GenerationService(provider, registry as never);
+
+    await expect(
+      service.createGenerationRequest({
+        prompt: "a lake",
+        model: "flux-1-schnell",
+        parameters: { width: "1024" },
+      }),
+    ).rejects.toBeInstanceOf(GenerationValidationError);
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(provider.generateImage).not.toHaveBeenCalled();
+  });
+
+  it("persists provider diagnostics without logging the raw cause", async () => {
+    const generation = makeGeneration();
+    jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(generation as never);
+    const sdkError = new Error("request had Authorization: secret-key");
     const providerError = new AIProviderError(
       "fal",
       "AUTHENTICATION_FAILED",
@@ -69,22 +334,17 @@ describe("GenerationService", () => {
       generateImage: jest.fn().mockRejectedValue(providerError),
     };
     const logSpy = jest.spyOn(console, "error").mockImplementation(() => {});
-    const service = new GenerationService(provider);
+    const service = new GenerationService(provider, makeRegistry() as never);
 
-    let thrownError: unknown;
-    try {
-      await service.createGenerationRequest({ prompt: "a prompt" });
-    } catch (error) {
-      thrownError = error;
-    }
-
-    expect(thrownError).toBeInstanceOf(GenerationProviderError);
-    expect(thrownError).toMatchObject({
+    await expect(
+      service.createGenerationRequest({ prompt: "a prompt" }),
+    ).rejects.toMatchObject({
+      name: "GenerationProviderError",
       generationId: "generation-id",
       provider: "fal",
       code: "AUTHENTICATION_FAILED",
-      cause: providerError,
-    });
+    } satisfies Partial<GenerationProviderError>);
+
     expect(generation.status).toBe("failed");
     expect(generation.error).toBe(
       "AUTHENTICATION_FAILED: fal.ai authentication failed",
@@ -92,49 +352,29 @@ describe("GenerationService", () => {
     expect(generation.save).toHaveBeenCalledTimes(1);
     expect(logSpy).toHaveBeenCalledWith(
       "Image generation provider request failed",
-      expect.objectContaining({ provider: "fal", cause: sdkError }),
+      {
+        provider: "fal",
+        code: "AUTHENTICATION_FAILED",
+        message: "fal.ai authentication failed",
+      },
     );
+    expect(JSON.stringify(logSpy.mock.calls)).not.toContain("secret-key");
   });
 
-  it("forwards the unified request to the injected AIProvider", async () => {
-    const generation = makeGeneration();
-    generation.prompt = "A cat astronaut";
-    jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(generation as never);
-    const provider: AIProvider = {
-      name: "cloudflare",
-      generateImage: jest.fn().mockResolvedValue({
-        image: "aW1hZ2U=",
-        model: "flux-1-schnell",
-      }),
-    };
-    const service = new GenerationService(provider);
-
-    await service.createGenerationRequest({
-      prompt: "A cat astronaut",
-      model: "flux-1-schnell",
-      parameters: { steps: 4 },
-    });
-
-    expect(provider.generateImage).toHaveBeenCalledWith({
-      prompt: "A cat astronaut",
-      model: "flux-1-schnell",
-      parameters: { steps: 4 },
-    });
-  });
-
-  it("propagates database failures without calling the provider", async () => {
-    jest
-      .spyOn(GenerationModel, "create")
-      .mockRejectedValueOnce(new Error("database unavailable"));
+  it("propagates database failures before provider execution", async () => {
     const provider: AIProvider = {
       name: "fal",
       generateImage: jest.fn(),
     };
-    const service = new GenerationService(provider);
+    const registry = {
+      getModelWithProvider: jest.fn().mockRejectedValue(new Error("database unavailable")),
+      getOnlyModelWithProvider: jest.fn(),
+    };
+    const service = new GenerationService(provider, registry as never);
 
-    await expect(service.createGenerationRequest({ prompt: "a prompt" })).rejects.toThrow(
-      "database unavailable",
-    );
+    await expect(
+      service.createGenerationRequest({ prompt: "a prompt", model: "flux-1-schnell" }),
+    ).rejects.toThrow("database unavailable");
     expect(provider.generateImage).not.toHaveBeenCalled();
   });
 });

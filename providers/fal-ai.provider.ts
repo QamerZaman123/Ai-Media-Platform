@@ -2,8 +2,8 @@ import { fal } from "@fal-ai/client";
 import {
   AIProviderError,
   type AIProvider,
-  type ImageGenerationRequest,
   type ImageGenerationResult,
+  type ProviderExecutionRequest,
 } from "./ai-provider.js";
 
 export const FAL_IMAGE_MODEL = "fal-ai/flux/schnell";
@@ -12,7 +12,7 @@ interface FalClient {
   config(options: { credentials: string }): void;
   subscribe(
     endpointId: string,
-    options: { input: { prompt: string }; logs?: boolean },
+    options: { input: Record<string, unknown>; logs?: boolean },
   ): Promise<unknown>;
 }
 
@@ -54,20 +54,13 @@ export class FalAIProvider implements AIProvider {
   ) {}
 
   async generateImage(
-    request: ImageGenerationRequest,
+    request: ProviderExecutionRequest,
   ): Promise<ImageGenerationResult> {
-    if (request.model && request.model !== "flux-1-schnell") {
+    if (!request.providerModelId.trim()) {
       throw new AIProviderError(
         this.name,
-        "UNSUPPORTED_MODEL",
-        `fal.ai provider does not support model "${request.model}"`,
-      );
-    }
-    if (request.parameters && Object.keys(request.parameters).length > 0) {
-      throw new AIProviderError(
-        this.name,
-        "UNSUPPORTED_PARAMETER",
-        "fal.ai provider does not support generation parameters yet",
+        "CONFIGURATION_ERROR",
+        "fal.ai provider model is not configured",
       );
     }
 
@@ -82,8 +75,8 @@ export class FalAIProvider implements AIProvider {
     try {
       this.client.config({ credentials: this.apiKey });
 
-      const response = await this.client.subscribe(FAL_IMAGE_MODEL, {
-        input: { prompt: request.prompt },
+      const response = await this.client.subscribe(request.providerModelId, {
+        input: request.input,
         logs: false,
       });
       const imageUrl = readImageUrl(response);
@@ -96,7 +89,7 @@ export class FalAIProvider implements AIProvider {
         );
       }
 
-      return { image: imageUrl, model: "flux-1-schnell" };
+      return { image: imageUrl, model: request.providerModelId };
     } catch (error) {
       if (error instanceof AIProviderError) {
         throw error;

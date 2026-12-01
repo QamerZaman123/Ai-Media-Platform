@@ -6,14 +6,12 @@ import {
 } from "./ai-provider.js";
 
 import type {
-  ImageGenerationRequest,
   ImageGenerationResult,
+  ProviderExecutionRequest,
 } from "../types/generation.types.js";
 
 export const CLOUDFLARE_IMAGE_MODEL =
   "@cf/black-forest-labs/flux-1-schnell";
-
-const PUBLIC_MODEL = "flux-1-schnell";
 
 type FetchLike = typeof fetch;
 
@@ -43,7 +41,7 @@ export class CloudflareProvider implements AIProvider {
   ) {}
 
   async generateImage(
-    request: ImageGenerationRequest,
+    request: ProviderExecutionRequest,
   ): Promise<ImageGenerationResult> {
     
     if (!this.accountId?.trim() || !this.apiToken?.trim()) {
@@ -54,57 +52,56 @@ export class CloudflareProvider implements AIProvider {
       );
     }
 
-    if (request.model && request.model !== PUBLIC_MODEL) {
+    if (!request.providerModelId.trim()) {
       throw new AIProviderError(
         this.name,
-        "UNSUPPORTED_MODEL",
-        `Cloudflare does not support model "${request.model}"`,
+        "CONFIGURATION_ERROR",
+        "Cloudflare provider model is not configured",
       );
     }
 
-    const unsupportedParameters = Object.keys(request.parameters ?? {}).filter(
-      (parameter) => parameter !== "steps",
-    );
-    if (unsupportedParameters.length > 0) {
-      throw new AIProviderError(
-        this.name,
-        "UNSUPPORTED_PARAMETER",
-        `Cloudflare does not support parameter "${unsupportedParameters[0]}"`,
-      );
-    }
-
-    const steps = request.parameters?.steps;
     if (
-      steps !== undefined &&
-      (typeof steps !== "number" || !Number.isInteger(steps) || steps < 1 || steps > 8)
+      typeof request.input !== "object" ||
+      request.input === null ||
+      Array.isArray(request.input)
     ) {
       throw new AIProviderError(
         this.name,
-        "INVALID_PARAMETER",
-        "parameters.steps must be an integer from 1 to 8",
+        "INVALID_PROVIDER_INPUT",
+        "Cloudflare provider input must be an object",
       );
     }
 
-    const body: { prompt: string; steps?: number } = { prompt: request.prompt };
-    if (typeof steps === "number") body.steps = steps;
+    const modelPath = request.providerModelId
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
 
     try {
       const response = await this.fetchImpl(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(this.accountId)}/ai/run/${CLOUDFLARE_IMAGE_MODEL}`,
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(this.accountId)}/ai/run/${modelPath}`,
         {
           method: "POST",
           headers: {
             Authorization: `Bearer ${this.apiToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(body),
+          body: JSON.stringify(request.input),
         },
       );
 
       if (!response.ok) {
+        const code =
+          response.status === 401 || response.status === 403
+            ? "AUTHENTICATION_FAILED"
+            : response.status === 429
+              ? "RATE_LIMITED"
+              : response.status >= 500
+                ? "PROVIDER_UNAVAILABLE"
+                : "REQUEST_FAILED";
         throw new AIProviderError(
           this.name,
-          "REQUEST_FAILED",
+          code,
           `Cloudflare image generation failed with HTTP ${response.status}`,
         );
       }
@@ -125,7 +122,7 @@ export class CloudflareProvider implements AIProvider {
         console.warn("Could not save the local generated image preview", error);
       }
 
-      return { image, model: PUBLIC_MODEL };
+      return { image, model: request.providerModelId };
     } catch (error) {
       if (error instanceof AIProviderError) throw error;
       throw new AIProviderError(

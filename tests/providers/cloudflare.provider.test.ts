@@ -1,3 +1,8 @@
+jest.mock("node:fs/promises", () => ({
+  ...jest.requireActual("node:fs/promises"),
+  writeFile: jest.fn().mockResolvedValue(undefined),
+}));
+
 import {
   CLOUDFLARE_IMAGE_MODEL,
   CloudflareProvider,
@@ -11,82 +16,79 @@ function response(body: unknown, status = 200) {
   };
 }
 
+const request = {
+  providerModelId: CLOUDFLARE_IMAGE_MODEL,
+  input: { prompt: "A cat astronaut", image_size: { width: 1024, height: 1024 } },
+};
+
 describe("CloudflareProvider", () => {
-  it("sends the unified request without adding omitted steps", async () => {
-    const fetchMock = jest.fn().mockResolvedValue(
-      response({ result: { image: "aW1hZ2U=" } }),
-    );
+  it("sends the selected model and already-mapped provider input", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(response({ result: { image: "aW1hZ2U=" } }));
     const provider = new CloudflareProvider("account", "token", fetchMock);
 
-    await expect(
-      provider.generateImage({ prompt: "A cat astronaut", model: "flux-1-schnell" }),
-    ).resolves.toEqual({ image: "aW1hZ2U=", model: "flux-1-schnell" });
+    await expect(provider.generateImage(request)).resolves.toEqual({
+      image: "aW1hZ2U=",
+      model: CLOUDFLARE_IMAGE_MODEL,
+    });
 
     const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      `https://api.cloudflare.com/client/v4/accounts/account/ai/run/${CLOUDFLARE_IMAGE_MODEL}`,
-    );
+    expect(url).toContain(`/accounts/account/ai/run/%40cf/black-forest-labs/flux-1-schnell`);
     expect(options.method).toBe("POST");
     expect(options.headers).toEqual({
       Authorization: "Bearer token",
       "Content-Type": "application/json",
     });
-    expect(JSON.parse(options.body as string)).toEqual({ prompt: "A cat astronaut" });
+    expect(JSON.parse(options.body as string)).toEqual(request.input);
   });
 
-  it("translates parameters.steps to the Cloudflare request body", async () => {
-    const fetchMock = jest.fn().mockResolvedValue(
-      response({ result: { image: "aW1hZ2U=" } }),
-    );
-    const provider = new CloudflareProvider("account", "token", fetchMock);
-
-    await provider.generateImage({
-      prompt: "A cat astronaut",
-      model: "flux-1-schnell",
-      parameters: { steps: 4 },
-    });
-
-    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(options.body as string)).toEqual({
-      prompt: "A cat astronaut",
-      steps: 4,
-    });
-  });
-
-  it("rejects a model that CloudflareProvider does not support", async () => {
-    const provider = new CloudflareProvider("account", "token", jest.fn());
+  it("rejects missing credentials before making a request", async () => {
+    const fetchMock = jest.fn();
     await expect(
-      provider.generateImage({ prompt: "prompt", model: "unknown-model" }),
-    ).rejects.toMatchObject({ code: "UNSUPPORTED_MODEL" });
+      new CloudflareProvider(undefined, "token", fetchMock).generateImage(request),
+    ).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rejects missing credentials", async () => {
-    const provider = new CloudflareProvider(undefined, "token", jest.fn());
-    await expect(provider.generateImage({ prompt: "prompt" })).rejects.toMatchObject({
-      code: "CONFIGURATION_ERROR",
-    });
-  });
-
-  it("returns a provider error for failed HTTP responses", async () => {
+  it.each([
+    [401, "AUTHENTICATION_FAILED"],
+    [429, "RATE_LIMITED"],
+    [503, "PROVIDER_UNAVAILABLE"],
+  ])("normalizes HTTP %i errors", async (status, code) => {
     const provider = new CloudflareProvider(
       "account",
       "token",
-      jest.fn().mockResolvedValue(response({}, 401)),
+      jest.fn().mockResolvedValue(response({}, status)),
     );
-    await expect(provider.generateImage({ prompt: "prompt" })).rejects.toMatchObject({
-      code: "REQUEST_FAILED",
-      message: "Cloudflare image generation failed with HTTP 401",
+    await expect(provider.generateImage(request)).rejects.toMatchObject({
+      code,
+      message: `Cloudflare image generation failed with HTTP ${status}`,
     });
   });
 
-  it("rejects successful responses without Base64 image data", async () => {
+  it("rejects a successful response without image data", async () => {
     const provider = new CloudflareProvider(
       "account",
       "token",
       jest.fn().mockResolvedValue(response({ result: {} })),
     );
-    await expect(provider.generateImage({ prompt: "prompt" })).rejects.toMatchObject({
+    await expect(provider.generateImage(request)).rejects.toMatchObject({
       code: "INVALID_RESPONSE",
     });
+  });
+
+  it("wraps network failures without exposing the token", async () => {
+    const provider = new CloudflareProvider(
+      "account",
+      "secret-token",
+      jest.fn().mockRejectedValue(new Error("connection reset")),
+    );
+    let thrown: unknown;
+    try {
+      await provider.generateImage(request);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({ code: "REQUEST_FAILED" });
+    expect((thrown as Error).message).not.toContain("secret-token");
   });
 });

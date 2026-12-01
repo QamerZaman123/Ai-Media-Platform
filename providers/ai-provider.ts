@@ -1,9 +1,13 @@
 import type {
-  ImageGenerationRequest,
   ImageGenerationResult,
+  ProviderExecutionRequest,
 } from "../types/generation.types.js";
 
-export type { ImageGenerationRequest, ImageGenerationResult } from "../types/generation.types.js";
+export type {
+  ImageGenerationRequest,
+  ImageGenerationResult,
+  ProviderExecutionRequest,
+} from "../types/generation.types.js";
 
 export class AIProviderError extends Error {
   constructor(
@@ -20,6 +24,6 @@ export class AIProviderError extends Error {
 export interface AIProvider {
   readonly name: string;
   generateImage(
-    request: ImageGenerationRequest,
+    request: ProviderExecutionRequest,
   ): Promise<ImageGenerationResult>;
 }

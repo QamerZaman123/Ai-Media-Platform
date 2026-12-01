@@ -1,6 +1,12 @@
 import type { RequestHandler } from "express";
 import type { GenerationService } from "./generation.service.js";
-import { GenerationProviderError } from "./generation.service.js";
+import {
+  GenerationProviderSelectionError,
+  GenerationProviderError,
+  GenerationValidationError,
+} from "./generation.service.js";
+import { ModelRegistryError } from "../model-registry/model-registry.service.js";
+import { ProviderParameterMappingError } from "../model-registry/provider-parameter-mapping.service.js";
 
 export function createGenerationController(
   generationService: Pick<GenerationService, "createGenerationRequest">,
@@ -34,6 +40,16 @@ export function createGenerationController(
     }
 
     if (
+      input?.provider !== undefined &&
+      (typeof input.provider !== "string" || input.provider.trim().length === 0)
+    ) {
+      res.status(400).json({
+        error: { code: "INVALID_PROVIDER", message: "provider must be a non-empty string" },
+      });
+      return;
+    }
+
+    if (
       input?.parameters !== undefined &&
       (typeof input.parameters !== "object" ||
         input.parameters === null ||
@@ -52,6 +68,7 @@ export function createGenerationController(
       const generation = await generationService.createGenerationRequest({
         prompt: prompt.trim(),
         ...(typeof input?.model === "string" ? { model: input.model.trim() } : {}),
+        ...(typeof input?.provider === "string" ? { provider: input.provider.trim().toLowerCase() } : {}),
         ...(input?.parameters !== undefined
           ? { parameters: input.parameters as Record<string, unknown> }
           : {}),
@@ -66,6 +83,13 @@ export function createGenerationController(
         },
       });
     } catch (error) {
+      if (error instanceof GenerationProviderSelectionError) {
+        res.status(400).json({
+          error: { code: error.code, message: error.message },
+        });
+        return;
+      }
+
       if (error instanceof GenerationProviderError) {
         res.status(502).json({
           error: {
@@ -75,6 +99,52 @@ export function createGenerationController(
           data: {
             id: error.generationId,
             status: "failed",
+          },
+        });
+        return;
+      }
+
+      if (error instanceof GenerationValidationError) {
+        const firstIssue = error.issues[0];
+        res.status(400).json({
+          error: {
+            code: firstIssue?.code ?? error.code,
+            message: firstIssue?.message ?? error.message,
+            details: error.issues,
+          },
+        });
+        return;
+      }
+
+      if (error instanceof ModelRegistryError) {
+        if (error.code === "DATABASE_ERROR") {
+          res.status(500).json({
+            error: {
+              code: "INTERNAL_ERROR",
+              message: "Unable to resolve the requested model",
+            },
+          });
+          return;
+        }
+
+        const status =
+          error.code === "MODEL_NOT_FOUND"
+            ? 404
+            : error.code === "MODEL_SELECTION_REQUIRED"
+              ? 400
+              : 503;
+        res.status(status).json({
+          error: { code: error.code, message: error.message },
+        });
+        return;
+      }
+
+      if (error instanceof ProviderParameterMappingError) {
+        res.status(500).json({
+          error: {
+            code: "PROVIDER_MAPPING_ERROR",
+            message: "Unable to map parameters for the selected provider",
+            details: error.details,
           },
         });
         return;

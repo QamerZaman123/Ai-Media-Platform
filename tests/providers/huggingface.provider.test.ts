@@ -4,19 +4,20 @@ import {
 } from "../../providers/huggingface.provider";
 
 describe("HuggingFaceProvider", () => {
-  it("requests an image and returns its image data and normalized model", async () => {
+  it("uses the selected model and mapped inputs and normalizes the image", async () => {
     const client = {
-      textToImage: jest
-        .fn()
-        .mockResolvedValue("data:image/png;base64,aW1hZ2U="),
+      textToImage: jest.fn().mockResolvedValue("data:image/png;base64,aW1hZ2U="),
     };
     const provider = new HuggingFaceProvider("test-token", client);
 
     await expect(
-      provider.generateImage({ prompt: "a red fox" }),
+      provider.generateImage({
+        providerModelId: HUGGINGFACE_IMAGE_MODEL,
+        input: { inputs: "a red fox" },
+      }),
     ).resolves.toEqual({
       image: "data:image/png;base64,aW1hZ2U=",
-      model: "stable-diffusion-3-medium",
+      model: HUGGINGFACE_IMAGE_MODEL,
     });
 
     expect(client.textToImage).toHaveBeenCalledWith(
@@ -29,42 +30,53 @@ describe("HuggingFaceProvider", () => {
     );
   });
 
-  it("rejects when the Hugging Face token is missing", async () => {
+  it("fails clearly when the token is missing", async () => {
     const client = { textToImage: jest.fn() };
-    const provider = new HuggingFaceProvider("", client);
-
     await expect(
-      provider.generateImage({ prompt: "a red fox" }),
-    ).rejects.toMatchObject({
-      provider: "huggingface",
-      code: "CONFIGURATION_ERROR",
-    });
+      new HuggingFaceProvider("", client).generateImage({
+        providerModelId: HUGGINGFACE_IMAGE_MODEL,
+        input: { inputs: "a red fox" },
+      }),
+    ).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" });
     expect(client.textToImage).not.toHaveBeenCalled();
   });
 
-  it("rejects when the SDK returns a value that is not image data", async () => {
+  it("rejects invalid mapped input and malformed provider responses", async () => {
     const client = { textToImage: jest.fn().mockResolvedValue(" ") };
     const provider = new HuggingFaceProvider("test-token", client);
+    await expect(
+      provider.generateImage({
+        providerModelId: HUGGINGFACE_IMAGE_MODEL,
+        input: { prompt: "wrong adapter field" },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_PROVIDER_INPUT" });
+    expect(client.textToImage).not.toHaveBeenCalled();
 
     await expect(
-      provider.generateImage({ prompt: "a red fox" }),
-    ).rejects.toMatchObject({
-      provider: "huggingface",
-      code: "INVALID_RESPONSE",
-    });
+      provider.generateImage({
+        providerModelId: HUGGINGFACE_IMAGE_MODEL,
+        input: { inputs: "a red fox" },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
-  it("preserves the SDK error as the cause", async () => {
-    const sdkError = new Error("inference request rejected");
+  it("wraps SDK failures with a safe message", async () => {
+    const sdkError = new Error("SDK request contains private headers");
     const client = { textToImage: jest.fn().mockRejectedValue(sdkError) };
-    const provider = new HuggingFaceProvider("test-token", client);
-
-    await expect(
-      provider.generateImage({ prompt: "a red fox" }),
-    ).rejects.toMatchObject({
-      provider: "huggingface",
+    let thrown: unknown;
+    try {
+      await new HuggingFaceProvider("secret-token", client).generateImage({
+        providerModelId: HUGGINGFACE_IMAGE_MODEL,
+        input: { inputs: "a red fox" },
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
       code: "REQUEST_FAILED",
       cause: sdkError,
+      message: "Hugging Face image generation request failed",
     });
+    expect((thrown as Error).message).not.toContain("secret-token");
   });
 });
