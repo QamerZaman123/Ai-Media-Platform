@@ -41,6 +41,7 @@ export type ProviderMappingConfiguration = Pick<
 >;
 
 type ProviderInputObject = Record<string, unknown>;
+
 type TransformationHandler = (
   values: readonly unknown[],
 ) => unknown;
@@ -58,7 +59,9 @@ const supportedAspectRatios = [
 ] as const;
 
 function requireDimensions(values: readonly unknown[], name: string): [number, number] {
+
   const [width, height] = values;
+  
   if (
     values.length !== 2 ||
     typeof width !== "number" ||
@@ -114,6 +117,7 @@ function parseTargetPath(
 
   const segments = targetPath.split(".");
   const validSegment = /^[A-Za-z][A-Za-z0-9_]*$/;
+
   if (
     segments.some(
       (segment) =>
@@ -190,6 +194,7 @@ export class ProviderParameterMappingService {
     normalizedInput: NormalizedPublicInput,
     providerModel: ProviderMappingConfiguration,
   ): ProviderInputObject {
+    
     if (!Array.isArray(providerModel.parameterMapping)) {
       throw new ProviderParameterMappingError(
         "INVALID_MAPPING_CONFIGURATION",

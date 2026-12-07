@@ -153,6 +153,43 @@ describe("ModelRegistryService", () => {
     expect(find).toHaveBeenCalledWith({ isActive: true });
   });
 
+  it("lists active image models with only active implementations for configured providers", async () => {
+    const model = makeModel();
+    const providers = [makeProviderModel(), makeProviderModel({ provider: "cloudflare" })];
+    jest.spyOn(ModelRegistryModel, "find").mockReturnValue(makeQuery([model]) as never);
+    const providerFind = jest.spyOn(ProviderModel, "find").mockReturnValue(makeQuery(providers) as never);
+
+    await expect(service.listAvailableImageModels([" FAL ", "cloudflare", "stability"]))
+      .resolves.toEqual([{ model, providers: ["fal", "cloudflare"] }]);
+    expect(ModelRegistryModel.find).toHaveBeenCalledWith({ isActive: true, modality: "image" });
+    expect(providerFind).toHaveBeenCalledWith({
+      model: { $in: [model._id] },
+      provider: { $in: ["fal", "cloudflare", "stability"] },
+      isActive: true,
+    });
+  });
+
+  it("returns no available models without querying when no providers are configured", async () => {
+    const modelFind = jest.spyOn(ModelRegistryModel, "find");
+    await expect(service.listAvailableImageModels([])).resolves.toEqual([]);
+    expect(modelFind).not.toHaveBeenCalled();
+  });
+
+  it("returns details with configured active providers only", async () => {
+    const model = makeModel();
+    const providerModels = [makeProviderModel(), makeProviderModel({ provider: "cloudflare" })];
+    jest.spyOn(ModelRegistryModel, "findOne").mockReturnValue(makeQuery(model) as never);
+    const providerFind = jest.spyOn(ProviderModel, "find").mockReturnValue(makeQuery(providerModels) as never);
+
+    await expect(service.getAvailableImageModel("flux-schnell", ["fal", "cloudflare"]))
+      .resolves.toEqual({ model, providers: ["fal", "cloudflare"] });
+    expect(providerFind).toHaveBeenCalledWith({
+      model: model._id,
+      provider: { $in: ["fal", "cloudflare"] },
+      isActive: true,
+    });
+  });
+
   it("filters active models by modality", async () => {
     const find = jest
       .spyOn(ModelRegistryModel, "find")

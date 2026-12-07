@@ -1,4 +1,4 @@
-import { model, Schema } from "mongoose";
+import { model, Schema, Types } from "mongoose";
 
 export type GenerationStatus = "processing" | "succeeded" | "failed";
 
@@ -8,7 +8,13 @@ export interface Generation {
   provider: string;
   modelId?: string;
   image?: string;
+  downloadUrl?: string;
   error?: string;
+}
+
+export interface GenerationHistoryRecord extends Generation {
+  _id: Types.ObjectId;
+  createdAt: Date;
 }
 
 const generationSchema = new Schema<Generation>(
@@ -36,6 +42,10 @@ const generationSchema = new Schema<Generation>(
       trim: true,
     },
     image: {
+      type: String,
+      trim: true,
+    },
+    downloadUrl: {
       type: String,
       trim: true,
     },

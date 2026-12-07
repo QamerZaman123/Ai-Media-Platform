@@ -49,7 +49,102 @@ export interface ModelWithProvider {
   providerModel: ProviderModelRecord;
 }
 
+export interface AvailableImageModel {
+  model: ModelRegistryRecord;
+  providers: string[];
+}
+
 export class ModelRegistryService {
+  async listAvailableImageModels(
+    providers: string[],
+  ): Promise<AvailableImageModel[]> {
+    const configuredProviders = [...new Set(
+      providers.map((provider) => provider.trim().toLowerCase()).filter(Boolean),
+    )];
+    if (configuredProviders.length === 0) return [];
+
+    try {
+      const models = await ModelRegistryModel.find({
+        isActive: true,
+        modality: "image",
+      })
+        .lean<ModelRegistryRecord[]>()
+        .exec();
+      if (models.length === 0) return [];
+
+      const providerModels = await ProviderModel.find({
+        model: { $in: models.map((model) => model._id) },
+        provider: { $in: configuredProviders },
+        isActive: true,
+      })
+        .lean<ProviderModelRecord[]>()
+        .exec();
+
+      const providersByModel = new Map<string, Set<string>>();
+      for (const providerModel of providerModels) {
+        const modelId = providerModel.model.toString();
+        const modelProviders = providersByModel.get(modelId) ?? new Set<string>();
+        modelProviders.add(providerModel.provider);
+        providersByModel.set(modelId, modelProviders);
+      }
+
+      return models.flatMap((model) => {
+        const availableProviders = providersByModel.get(model._id.toString());
+        return availableProviders
+          ? [{ model, providers: [...availableProviders] }]
+          : [];
+      });
+    } catch (error) {
+      throw this.databaseError("list available image models", error);
+    }
+  }
+
+  async getAvailableImageModel(
+    slug: string,
+    providers: string[],
+  ): Promise<AvailableImageModel> {
+    const model = await this.getModelBySlug(slug);
+    if (model.modality !== "image") {
+      throw new ModelRegistryError(
+        "MODEL_NOT_FOUND",
+        `Active image model "${slug}" was not found`,
+      );
+    }
+
+    const configuredProviders = [...new Set(
+      providers.map((provider) => provider.trim().toLowerCase()).filter(Boolean),
+    )];
+    if (configuredProviders.length === 0) {
+      throw new ModelRegistryError(
+        "PROVIDER_IMPLEMENTATION_NOT_FOUND",
+        `No configured provider has an active implementation for model "${slug}"`,
+      );
+    }
+
+    try {
+      const providerModels = await ProviderModel.find({
+        model: model._id,
+        provider: { $in: configuredProviders },
+        isActive: true,
+      })
+        .lean<ProviderModelRecord[]>()
+        .exec();
+      const availableProviders = [...new Set(
+        providerModels.map((providerModel) => providerModel.provider),
+      )];
+      if (availableProviders.length === 0) {
+        throw new ModelRegistryError(
+          "PROVIDER_IMPLEMENTATION_NOT_FOUND",
+          `No configured provider has an active implementation for model "${slug}"`,
+        );
+      }
+      return { model, providers: availableProviders };
+    } catch (error) {
+      if (error instanceof ModelRegistryError) throw error;
+      throw this.databaseError("find available providers for image model", error);
+    }
+  }
+
   async getModelBySlug(slug: string): Promise<ModelRegistryRecord> {
     try {
       const model = await ModelRegistryModel.findOne({
@@ -106,7 +201,9 @@ export class ModelRegistryService {
     slug: string,
     providers: string[],
   ): Promise<ModelWithProvider[]> {
+
     const model = await this.getModelBySlug(slug);
+
     const configuredProviders = [...new Set(
       providers.map((provider) => provider.trim().toLowerCase()).filter(Boolean),
     )];
@@ -164,6 +261,7 @@ export class ModelRegistryService {
       }
 
       const providerModel = providerModels[0];
+
       if (!providerModel) {
         throw new ModelRegistryError(
           "PROVIDER_IMPLEMENTATION_NOT_FOUND",
@@ -195,6 +293,7 @@ export class ModelRegistryService {
   async listActiveModels(
     options: ListActiveModelsOptions = {},
   ): Promise<ModelRegistryRecord[]> {
+    
     const filter: {
       isActive: true;
       modality?: ModelModality;

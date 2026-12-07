@@ -1,7 +1,3 @@
-jest.mock("node:fs/promises", () => ({
-  writeFile: jest.fn().mockResolvedValue(undefined),
-}));
-
 import { StabilityProvider } from "../../providers/stability.provider";
 
 const ENDPOINT = "https://api.stability.ai/v2beta/stable-image/generate/core";

@@ -1,8 +1,3 @@
-jest.mock("node:fs/promises", () => ({
-  ...jest.requireActual("node:fs/promises"),
-  writeFile: jest.fn().mockResolvedValue(undefined),
-}));
-
 import {
   CLOUDFLARE_IMAGE_MODEL,
   CloudflareProvider,
@@ -22,6 +17,7 @@ const request = {
 };
 
 describe("CloudflareProvider", () => {
+
   it("sends the selected model and already-mapped provider input", async () => {
     const fetchMock = jest.fn().mockResolvedValue(response({ result: { image: "aW1hZ2U=" } }));
     const provider = new CloudflareProvider("account", "token", fetchMock);
@@ -32,6 +28,7 @@ describe("CloudflareProvider", () => {
     });
 
     const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    
     expect(url).toContain(`/accounts/account/ai/run/%40cf/black-forest-labs/flux-1-schnell`);
     expect(options.method).toBe("POST");
     expect(options.headers).toEqual({

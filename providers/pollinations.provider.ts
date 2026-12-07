@@ -1,5 +1,3 @@
-import { writeFile } from "node:fs/promises";
-
 import {
   AIProviderError,
   type AIProvider,
@@ -113,13 +111,6 @@ export class PollinationsProvider implements AIProvider {
           "INVALID_RESPONSE",
           "Pollinations returned no Base64 image",
         );
-      }
-
-      try {
-        await writeFile("generated_image.jpg", Buffer.from(image, "base64"));
-        console.log("Generated image saved to generated_image.jpg");
-      } catch (error) {
-        console.warn("Could not save the local generated image preview", error);
       }
 
       return { image, model: request.providerModelId };

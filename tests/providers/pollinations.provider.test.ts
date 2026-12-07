@@ -1,10 +1,7 @@
-jest.mock("node:fs/promises", () => ({
-  writeFile: jest.fn().mockResolvedValue(undefined),
-}));
-
 import { PollinationsProvider } from "../../providers/pollinations.provider";
 
 const ENDPOINT = "https://gen.pollinations.ai/v1/images/generations";
+
 const execution = {
   providerModelId: "flux",
   input: { prompt: "A cat astronaut", size: "512x512", seed: 123 },

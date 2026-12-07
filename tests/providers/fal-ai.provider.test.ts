@@ -19,11 +19,14 @@ describe("FalAIProvider", () => {
       image: "https://fal.media/generated.png",
       model: FAL_IMAGE_MODEL,
     });
+
     expect(client.config).toHaveBeenCalledWith({ credentials: "test-key" });
+
     expect(client.subscribe).toHaveBeenCalledWith(FAL_IMAGE_MODEL, {
       input: request.input,
       logs: false,
     });
+
   });
 
   it("fails clearly when credentials are missing", async () => {
@@ -67,4 +70,5 @@ describe("FalAIProvider", () => {
     });
     expect((thrown as Error).message).not.toContain("secret-key");
   });
+  
 });

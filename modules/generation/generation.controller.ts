@@ -3,6 +3,7 @@ import type { GenerationService } from "./generation.service.js";
 import {
   GenerationProviderSelectionError,
   GenerationProviderError,
+  GenerationStorageError,
   GenerationValidationError,
 } from "./generation.service.js";
 import { ModelRegistryError } from "../model-registry/model-registry.service.js";
@@ -79,6 +80,7 @@ export function createGenerationController(
           prompt: generation.prompt,
           status: generation.status,
           image: generation.image,
+          ...(generation.downloadUrl ? { downloadUrl: generation.downloadUrl } : {}),
           model: generation.modelId,
         },
       });
@@ -100,6 +102,17 @@ export function createGenerationController(
             id: error.generationId,
             status: "failed",
           },
+        });
+        return;
+      }
+
+      if (error instanceof GenerationStorageError) {
+        res.status(502).json({
+          error: {
+            code: error.code,
+            message: "Generated image could not be saved to Cloudinary",
+          },
+          data: { id: error.generationId, status: "failed" },
         });
         return;
       }
@@ -155,6 +168,32 @@ export function createGenerationController(
           code: "INTERNAL_ERROR",
           message: "Unable to complete generation request",
         },
+      });
+    }
+  };
+}
+
+export function createGenerationHistoryController(
+  generationService: Pick<GenerationService, "listGenerations">,
+): RequestHandler {
+  return async (_req, res) => {
+    try {
+      const generations = await generationService.listGenerations();
+      res.status(200).json({
+        data: generations.map((generation) => ({
+          id: generation._id.toString(),
+          prompt: generation.prompt,
+          status: generation.status,
+          provider: generation.provider,
+          model: generation.modelId,
+          image: generation.image,
+          downloadUrl: generation.downloadUrl,
+          createdAt: generation.createdAt,
+        })),
+      });
+    } catch {
+      res.status(500).json({
+        error: { code: "INTERNAL_ERROR", message: "Unable to load generation history" },
       });
     }
   };

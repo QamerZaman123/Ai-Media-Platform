@@ -1,5 +1,8 @@
 import type { Request, Response } from "express";
-import { createGenerationController } from "../../../modules/generation/generation.controller";
+import {
+  createGenerationController,
+  createGenerationHistoryController,
+} from "../../../modules/generation/generation.controller";
 import { GenerationProviderError, GenerationProviderSelectionError } from "../../../modules/generation/generation.service";
 import { AIProviderError } from "../../../providers/ai-provider";
 
@@ -68,6 +71,59 @@ describe("generation controller", () => {
         model: "flux-1-schnell",
       },
     });
+  });
+
+  it("returns a Cloudinary download URL with a successful generation", async () => {
+    createGenerationRequest.mockResolvedValueOnce({
+      _id: { toString: () => "generation-id" },
+      prompt: "a mountain",
+      status: "succeeded",
+      image: "https://res.cloudinary.com/demo/image/upload/image.jpg",
+      downloadUrl: "https://res.cloudinary.com/demo/image/upload/fl_attachment/image.jpg",
+      modelId: "flux-1-schnell",
+    });
+    const req = { body: { prompt: "a mountain" } } as Request;
+    const res = makeResponse();
+
+    await controller(req, res as unknown as Response, jest.fn());
+
+    expect(res.json).toHaveBeenCalledWith({ data: {
+      id: "generation-id",
+      prompt: "a mountain",
+      status: "succeeded",
+      image: "https://res.cloudinary.com/demo/image/upload/image.jpg",
+      downloadUrl: "https://res.cloudinary.com/demo/image/upload/fl_attachment/image.jpg",
+      model: "flux-1-schnell",
+    } });
+  });
+
+  it("lists recent generations for the self-hosted instance", async () => {
+    const listGenerations = jest.fn().mockResolvedValue([{
+      _id: { toString: () => "generation-id" },
+      prompt: "a mountain",
+      status: "succeeded",
+      provider: "cloudflare",
+      modelId: "flux-1-schnell",
+      image: "https://cloudinary.example/image.jpg",
+      downloadUrl: "https://cloudinary.example/fl_attachment/image.jpg",
+      createdAt: new Date("2026-12-07T00:00:00.000Z"),
+    }]);
+    const historyController = createGenerationHistoryController({ listGenerations });
+    const res = makeResponse();
+
+    await historyController({} as Request, res as unknown as Response, jest.fn());
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ data: [{
+      id: "generation-id",
+      prompt: "a mountain",
+      status: "succeeded",
+      provider: "cloudflare",
+      model: "flux-1-schnell",
+      image: "https://cloudinary.example/image.jpg",
+      downloadUrl: "https://cloudinary.example/fl_attachment/image.jpg",
+      createdAt: new Date("2026-12-07T00:00:00.000Z"),
+    }] });
   });
 
   it("passes model and parameters through the unified request contract", async () => {

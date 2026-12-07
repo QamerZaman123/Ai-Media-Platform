@@ -1,21 +1,39 @@
-import GenerationModel from "./generation.model.js";
+import GenerationModel, { type GenerationHistoryRecord } from "./generation.model.js";
+
 import {
   AIProviderError,
   type AIProvider,
   type ImageGenerationResult,
+  type ImageGenerationRequest
 } from "../../providers/ai-provider.js";
-import type { ImageGenerationRequest } from "../../types/generation.types.js";
+
+
 import {
   ModelRegistryError,
   ModelRegistryService,
 } from "../model-registry/model-registry.service.js";
+
 import {
   ParameterValidationService,
   type ParameterValidationIssue,
 } from "../model-registry/parameter-validation.service.js";
+
 import {
   ProviderParameterMappingService,
 } from "../model-registry/provider-parameter-mapping.service.js";
+import {
+  CloudinaryImageStorageError,
+  type ImageStorage,
+} from "../../services/cloudinary-image-storage.service.js";
+
+export class GenerationStorageError extends Error {
+  readonly code = "IMAGE_STORAGE_FAILED";
+
+  constructor(public readonly generationId: string, cause: CloudinaryImageStorageError) {
+    super(cause.message, { cause });
+    this.name = "GenerationStorageError";
+  }
+}
 
 export class GenerationProviderError extends Error {
   readonly provider: string;
@@ -58,6 +76,7 @@ export class GenerationService {
     private readonly modelRegistry = new ModelRegistryService(),
     private readonly parameterValidator = new ParameterValidationService(),
     private readonly parameterMapper = new ProviderParameterMappingService(),
+    private readonly imageStorage: ImageStorage,
   ) {
     const providerList = Array.isArray(providers) ? providers : [providers];
     this.providers = new Map(providerList.map((provider) => [provider.name, provider]));
@@ -166,10 +185,38 @@ export class GenerationService {
       );
     }
 
+    let storedImage;
+    try {
+      storedImage = await this.imageStorage.store(result.image, generation._id.toString());
+    } catch (error) {
+      const storageError = error instanceof CloudinaryImageStorageError
+        ? error
+        : new CloudinaryImageStorageError(
+            "UPLOAD_FAILED",
+            "Unable to upload generated image to Cloudinary",
+            { cause: error },
+          );
+      console.error("Generated image storage failed", { code: storageError.code });
+      generation.status = "failed";
+      generation.error = `IMAGE_STORAGE_FAILED: ${storageError.message}`;
+      await generation.save();
+      throw new GenerationStorageError(generation._id.toString(), storageError);
+    }
+
     generation.status = "succeeded";
-    generation.image = result.image;
+    generation.image = storedImage.imageUrl;
+    generation.downloadUrl = storedImage.downloadUrl;
     await generation.save();
 
     return generation;
+  }
+
+  async listGenerations() {
+    return GenerationModel.find({ status: "succeeded" })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .select("prompt status provider modelId image downloadUrl createdAt")
+      .lean<GenerationHistoryRecord[]>()
+      .exec();
   }
 }

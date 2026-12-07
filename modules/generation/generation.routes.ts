@@ -1,12 +1,25 @@
 import { Router } from "express";
-import { createGenerationController } from "./generation.controller.js";
+import {
+  createGenerationController,
+  createGenerationHistoryController,
+} from "./generation.controller.js";
 import { GenerationService } from "./generation.service.js";
-import { createAIProviders } from "../../providers/provider-factory.js";
+import type { AIProvider } from "../../providers/ai-provider.js";
+import { CloudinaryImageStorage } from "../../services/cloudinary-image-storage.service.js";
 
-const generationRouter = Router();
-
-const generationService = new GenerationService(createAIProviders());
-
-generationRouter.post("/", createGenerationController(generationService));
-
-export default generationRouter;
+export function createGenerationRouter(
+  providers: AIProvider[],
+  imageStorage = new CloudinaryImageStorage(),
+) {
+  const router = Router();
+  const generationService = new GenerationService(
+    providers,
+    undefined,
+    undefined,
+    undefined,
+    imageStorage,
+  );
+  router.get("/", createGenerationHistoryController(generationService));
+  router.post("/", createGenerationController(generationService));
+  return router;
+}

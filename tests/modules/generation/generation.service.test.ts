@@ -1,6 +1,7 @@
 import GenerationModel from "../../../modules/generation/generation.model";
 import {
   GenerationProviderError,
+  GenerationStorageError,
   GenerationService,
   GenerationValidationError,
 } from "../../../modules/generation/generation.service";
@@ -8,6 +9,8 @@ import type { ModelWithProvider } from "../../../modules/model-registry/model-re
 import { AIProviderError, type AIProvider } from "../../../providers/ai-provider";
 import { FalAIProvider } from "../../../providers/fal-ai.provider";
 import { CloudflareProvider } from "../../../providers/cloudflare.provider";
+import type { ImageStorage } from "../../../services/cloudinary-image-storage.service";
+import { CloudinaryImageStorageError } from "../../../services/cloudinary-image-storage.service";
 
 function makeGeneration() {
   return {
@@ -75,6 +78,19 @@ function makeRegistry(result = makeRegistryResult()) {
   };
 }
 
+function makeService(providers: AIProvider | AIProvider[], registry: unknown) {
+  const imageStorage: ImageStorage = {
+    store: jest.fn(async (image) => ({ imageUrl: image, downloadUrl: image })),
+  };
+  return new GenerationService(
+    providers,
+    registry as never,
+    undefined,
+    undefined,
+    imageStorage,
+  );
+}
+
 describe("GenerationService", () => {
   afterEach(() => jest.restoreAllMocks());
 
@@ -91,7 +107,7 @@ describe("GenerationService", () => {
         model: "fal-ai/flux/schnell",
       }),
     };
-    const service = new GenerationService(provider, registry as never);
+    const service = makeService(provider, registry);
 
     await expect(
       service.createGenerationRequest({
@@ -120,6 +136,7 @@ describe("GenerationService", () => {
     });
     expect(generation.status).toBe("succeeded");
     expect(generation.image).toBe("https://fal.media/generated.png");
+    expect(generation.downloadUrl).toBe("https://fal.media/generated.png");
     expect(generation.save).toHaveBeenCalledTimes(1);
   });
 
@@ -131,7 +148,7 @@ describe("GenerationService", () => {
       name: "fal",
       generateImage: jest.fn().mockResolvedValue({ image: "url", model: "provider-id" }),
     };
-    const service = new GenerationService(provider, registry as never);
+    const service = makeService(provider, registry);
 
     await service.createGenerationRequest({ prompt: "a lake at sunset" });
 
@@ -148,7 +165,7 @@ describe("GenerationService", () => {
       generateImage: jest.fn().mockResolvedValue({ image: "fal-image", model: "fal-model" }),
     };
     const cloudflare: AIProvider = { name: "cloudflare", generateImage: jest.fn() };
-    const service = new GenerationService([fal, cloudflare], registry as never);
+    const service = makeService([fal, cloudflare], registry);
 
     await service.createGenerationRequest({ prompt: "a lake", model: "flux-1-schnell" });
 
@@ -177,7 +194,7 @@ describe("GenerationService", () => {
     };
     const cloudflare: AIProvider = { name: "cloudflare", generateImage: jest.fn() };
     jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(makeGeneration() as never);
-    const service = new GenerationService([fal, cloudflare], registry as never);
+    const service = makeService([fal, cloudflare], registry);
 
     await service.createGenerationRequest({
       prompt: "a lake",
@@ -209,7 +226,7 @@ describe("GenerationService", () => {
       name: "cloudflare",
       generateImage: jest.fn().mockResolvedValue({ image: "cloudflare-image", model: "cloudflare-model" }),
     };
-    const service = new GenerationService([cloudflare, fal], registry as never);
+    const service = makeService([cloudflare, fal], registry);
 
     await service.createGenerationRequest({ prompt: "a lake", model: "flux-1-schnell" });
 
@@ -235,7 +252,7 @@ describe("GenerationService", () => {
       name: "cloudflare",
       generateImage: jest.fn().mockResolvedValue({ image: "cloudflare-image", model: "cloudflare-model" }),
     };
-    const service = new GenerationService([fal, cloudflare], registry as never);
+    const service = makeService([fal, cloudflare], registry);
 
     await service.createGenerationRequest({
       prompt: "a lake",
@@ -264,7 +281,7 @@ describe("GenerationService", () => {
       "private-cloudflare-token",
       jest.fn(),
     );
-    const service = new GenerationService([fal, cloudflare], registry as never);
+    const service = makeService([fal, cloudflare], registry);
 
     await service.createGenerationRequest({ prompt: "a lake", model: "flux-1-schnell" });
 
@@ -278,7 +295,7 @@ describe("GenerationService", () => {
 
   it("rejects an explicitly requested provider that is not configured", async () => {
     const fal: AIProvider = { name: "fal", generateImage: jest.fn() };
-    const service = new GenerationService(fal, makeRegistry() as never);
+    const service = makeService(fal, makeRegistry());
 
     await expect(service.createGenerationRequest({
       prompt: "a lake",
@@ -291,7 +308,7 @@ describe("GenerationService", () => {
     const registry = makeRegistry();
     const fal: AIProvider = { name: "fal", generateImage: jest.fn() };
     const cloudflare: AIProvider = { name: "cloudflare", generateImage: jest.fn() };
-    const service = new GenerationService([fal, cloudflare], registry as never);
+    const service = makeService([fal, cloudflare], registry);
 
     await expect(service.createGenerationRequest({ prompt: "a lake" })).rejects.toMatchObject({
       code: "MODEL_SELECTION_REQUIRED",
@@ -306,7 +323,7 @@ describe("GenerationService", () => {
       generateImage: jest.fn(),
     };
     const createSpy = jest.spyOn(GenerationModel, "create");
-    const service = new GenerationService(provider, registry as never);
+    const service = makeService(provider, registry);
 
     await expect(
       service.createGenerationRequest({
@@ -334,7 +351,7 @@ describe("GenerationService", () => {
       generateImage: jest.fn().mockRejectedValue(providerError),
     };
     const logSpy = jest.spyOn(console, "error").mockImplementation(() => {});
-    const service = new GenerationService(provider, makeRegistry() as never);
+    const service = makeService(provider, makeRegistry());
 
     await expect(
       service.createGenerationRequest({ prompt: "a prompt" }),
@@ -361,6 +378,34 @@ describe("GenerationService", () => {
     expect(JSON.stringify(logSpy.mock.calls)).not.toContain("secret-key");
   });
 
+  it("marks a generation failed when Cloudinary cannot store the image", async () => {
+    const generation = makeGeneration();
+    jest.spyOn(GenerationModel, "create").mockResolvedValueOnce(generation as never);
+    const provider: AIProvider = {
+      name: "fal",
+      generateImage: jest.fn().mockResolvedValue({ image: "provider-image", model: "fal-model" }),
+    };
+    const imageStorage: ImageStorage = {
+      store: jest.fn().mockRejectedValue(new CloudinaryImageStorageError("UPLOAD_FAILED", "Cloudinary upload failed")),
+    };
+    const logSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const service = new GenerationService(
+      provider,
+      makeRegistry() as never,
+      undefined,
+      undefined,
+      imageStorage,
+    );
+
+    await expect(service.createGenerationRequest({ prompt: "a prompt" })).rejects.toBeInstanceOf(GenerationStorageError);
+
+    expect(generation.status).toBe("failed");
+    expect(generation.error).toContain("IMAGE_STORAGE_FAILED");
+    expect(generation.image).toBeUndefined();
+    expect(generation.save).toHaveBeenCalledTimes(1);
+    expect(logSpy).toHaveBeenCalledWith("Generated image storage failed", { code: "UPLOAD_FAILED" });
+  });
+
   it("propagates database failures before provider execution", async () => {
     const provider: AIProvider = {
       name: "fal",
@@ -370,7 +415,7 @@ describe("GenerationService", () => {
       getModelWithProvider: jest.fn().mockRejectedValue(new Error("database unavailable")),
       getOnlyModelWithProvider: jest.fn(),
     };
-    const service = new GenerationService(provider, registry as never);
+    const service = makeService(provider, registry);
 
     await expect(
       service.createGenerationRequest({ prompt: "a prompt", model: "flux-1-schnell" }),
